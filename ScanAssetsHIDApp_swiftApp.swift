@@ -784,9 +784,9 @@ struct ScanAssetsHIDApp: App {
                 // Set up the connection between managers (only once)
                 csv.maintenanceLogManager = maintenanceLog
                 
-                // Load data asynchronously in background to prevent UI blocking
-                Task.detached(priority: .background) {
-                    print("Starting background data loading...")
+                // Load data asynchronously to prevent UI blocking
+                Task {
+                    print("Starting data loading...")
                     
                     // Load CSV data
                     if !csv.loadFromCacheIfPresent() {
@@ -796,17 +796,15 @@ struct ScanAssetsHIDApp: App {
                             try? csv.load()
                         } else { 
                             print("No CSV file found, showing import sheet")
-                            await MainActor.run { needsImport = true }
+                            needsImport = true
                         }
                     } else {
                         print("CSV data loaded from cache")
                     }
                     
-                    // Update UI on main thread
-                    await MainActor.run { 
-                        isLoading = false
-                        print("Data loading completed")
-                    }
+                    // Update UI
+                    isLoading = false
+                    print("Data loading completed")
                 }
             }
             .sheet(isPresented: $needsImport) {
@@ -1539,12 +1537,10 @@ struct MaintenanceLogTab: View {
                     .padding(.horizontal)
                 }
                 .task {
-                    // Pre-calculate statistics in background to improve performance
-                    Task.detached(priority: .background) {
-                        _ = maintenanceLog.upcomingMaintenanceCount
-                        _ = maintenanceLog.overdueMaintenanceCount
-                        _ = maintenanceLog.totalMaintenanceCost()
-                    }
+                    // Pre-calculate statistics to improve performance (on main thread)
+                    _ = maintenanceLog.upcomingMaintenanceCount
+                    _ = maintenanceLog.overdueMaintenanceCount
+                    _ = maintenanceLog.totalMaintenanceCost()
                 }
                 .padding(.vertical, 8)
                 
@@ -1592,13 +1588,9 @@ struct MaintenanceLogTab: View {
                 filterTask = nil
             }
             .task {
-                // Pre-calculate filtered logs in background to improve performance
-                Task.detached(priority: .background) {
-                    if filteredLogs.isEmpty {
-                        await MainActor.run {
-                            updateFilteredLogs()
-                        }
-                    }
+                // Pre-calculate filtered logs to improve performance
+                if filteredLogs.isEmpty {
+                    updateFilteredLogs()
                 }
             }
             .toolbar {
