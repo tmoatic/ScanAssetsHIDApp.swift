@@ -784,44 +784,30 @@ struct ScanAssetsHIDApp: App {
                 // Set up the connection between managers (only once)
                 csv.maintenanceLogManager = maintenanceLog
                 
-                // Load data asynchronously to prevent UI blocking (only once)
-                // Add timeout to prevent hanging
-                let timeoutTask = Task {
-                    try await Task.sleep(nanoseconds: 10_000_000_000) // 10 seconds
+                // Load data asynchronously in background to prevent UI blocking
+                Task.detached(priority: .background) {
+                    print("Starting background data loading...")
+                    
+                    // Load CSV data
+                    if !csv.loadFromCacheIfPresent() {
+                        print("CSV cache not found, checking for CSV file...")
+                        if csv.ensurePresent() { 
+                            print("CSV file found, loading...")
+                            try? csv.load()
+                        } else { 
+                            print("No CSV file found, showing import sheet")
+                            await MainActor.run { needsImport = true }
+                        }
+                    } else {
+                        print("CSV data loaded from cache")
+                    }
+                    
+                    // Update UI on main thread
                     await MainActor.run { 
                         isLoading = false
-                        print("Loading timeout reached")
+                        print("Data loading completed")
                     }
                 }
-                
-                print("Starting data loading...")
-                
-                // Load CSV data
-                if !csv.loadFromCacheIfPresent() {
-                    print("CSV cache not found, checking for CSV file...")
-                    if csv.ensurePresent() { 
-                        print("CSV file found, loading...")
-                        try? csv.load()
-                    } else { 
-                        print("No CSV file found, showing import sheet")
-                        await MainActor.run { needsImport = true }
-                    }
-                } else {
-                    print("CSV data loaded from cache")
-                }
-                
-                // Wait a moment for maintenance logs to load
-                try? await Task.sleep(nanoseconds: 1_000_000_000) // 1 second
-                
-                timeoutTask.cancel()
-                await MainActor.run { 
-                    isLoading = false
-                    print("Data loading completed")
-                }
-                
-                // Pre-calculate some values to improve tab switching performance
-                _ = maintenanceLog.upcomingMaintenanceCount
-                _ = maintenanceLog.overdueMaintenanceCount
             }
             .sheet(isPresented: $needsImport) {
                 CSVImportSheet(isPresented: $needsImport)
@@ -1379,10 +1365,11 @@ struct DataTab: View {
                                 Label("Shipped", systemImage: "paperplane.circle").font(.caption)
                             }
                             
-                            // Maintenance indicator
+                            // Maintenance indicator - only show if we have the data cached
                             let wsmAssetID = rec.fields["WSM Asset ID"] ?? ""
                             if !wsmAssetID.isEmpty {
-                                let maintenanceCount = maintenanceLog.safeMaintenanceCount(for: wsmAssetID)
+                                // Use cached count to avoid expensive calculations during filtering
+                                let maintenanceCount = maintenanceLog.maintenanceLogs.filter { $0.wsmAssetID == wsmAssetID }.count
                                 if maintenanceCount > 0 {
                                     Label("\(maintenanceCount) maintenance", systemImage: "wrench.and.screwdriver").font(.caption)
                                         .foregroundStyle(.blue)
@@ -1552,10 +1539,12 @@ struct MaintenanceLogTab: View {
                     .padding(.horizontal)
                 }
                 .task {
-                    // Pre-calculate statistics to improve performance
-                    _ = maintenanceLog.upcomingMaintenanceCount
-                    _ = maintenanceLog.overdueMaintenanceCount
-                    _ = maintenanceLog.totalMaintenanceCost()
+                    // Pre-calculate statistics in background to improve performance
+                    Task.detached(priority: .background) {
+                        _ = maintenanceLog.upcomingMaintenanceCount
+                        _ = maintenanceLog.overdueMaintenanceCount
+                        _ = maintenanceLog.totalMaintenanceCost()
+                    }
                 }
                 .padding(.vertical, 8)
                 
@@ -1603,9 +1592,13 @@ struct MaintenanceLogTab: View {
                 filterTask = nil
             }
             .task {
-                // Pre-calculate filtered logs to improve performance
-                if filteredLogs.isEmpty {
-                    updateFilteredLogs()
+                // Pre-calculate filtered logs in background to improve performance
+                Task.detached(priority: .background) {
+                    if filteredLogs.isEmpty {
+                        await MainActor.run {
+                            updateFilteredLogs()
+                        }
+                    }
                 }
             }
             .toolbar {
